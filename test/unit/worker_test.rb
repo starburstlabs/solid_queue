@@ -286,6 +286,9 @@ class WorkerTest < ActiveSupport::TestCase
     first_delay = Timeout.timeout(1.second) { delays.pop }
 
     assert_equal 10.minutes, first_delay
+  ensure
+    @worker.stop
+    kill_running_jobs_in(@worker)
   end
 
   test "sleeps `polling_interval` if worker not at capacity" do
@@ -298,6 +301,9 @@ class WorkerTest < ActiveSupport::TestCase
     first_delay = Timeout.timeout(1.second) { delays.pop }
 
     assert_equal @worker.polling_interval, first_delay
+  ensure
+    @worker.stop
+    kill_running_jobs_in(@worker)
   end
 
   private
