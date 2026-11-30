@@ -34,10 +34,17 @@ class ActiveSupport::TestCase
   include ConfigurationTestHelper, ProcessesTestHelper, JobsTestHelper
 
   def destroy_records
+    if SolidQueue::Batch.migrated?
+      SolidQueue::BatchExecution.delete_all
+      SolidQueue::Batch.delete_all
+    end
     SolidQueue::Job.destroy_all
     SolidQueue::Process.destroy_all
     SolidQueue::Semaphore.delete_all
+    SolidQueue::Pause.delete_all
     SolidQueue::RecurringTask.delete_all
+    SolidQueue::RecurringExecution.delete_all
+    SolidQueue::BlockedExecution.delete_all
     SolidQueue::ScheduledExecution.delete_all
     SolidQueue::ReadyExecution.delete_all
     SolidQueue::ClaimedExecution.delete_all
