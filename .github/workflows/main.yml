@@ -41,14 +41,14 @@ jobs:
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
         ports:
-          - 33066:3306
-        options: --health-cmd "mysql -h localhost -e \"select now()\"" --health-interval 1s --health-timeout 5s --health-retries 30
+          - 3306
+        options: --health-cmd "mysql -h localhost -e \"select now()\"" --health-start-period 15s --health-interval 2s --health-timeout 5s --health-retries 30
       postgres:
         image: postgres:15.1
         env:
           POSTGRES_HOST_AUTH_METHOD: "trust"
         ports:
-          - 55432:5432
+          - 5432
     env:
       TARGET_DB: ${{ matrix.database }}
       BUNDLE_GEMFILE: ${{ github.workspace }}/gemfiles/${{ matrix.gemfile }}.gemfile
@@ -66,9 +66,15 @@ jobs:
         run: |
           bundle update railties
       - name: Setup test database
+        env:
+          MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           bin/rails db:setup
       - name: Run tests
+        env:
+          MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: bin/rails test
       - name: Upload logs on failure
         if: ${{ failure() }}
