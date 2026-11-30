@@ -11,7 +11,7 @@ module SolidQueue
       included do
         has_one :blocked_execution
 
-        delegate :concurrency_max_blocked, to: :job_class
+        delegate :concurrency_max_blocked, to: :job_class, allow_nil: true
 
         before_destroy :unblock_next_blocked_job, if: -> { concurrency_limited? && ready? }
       end

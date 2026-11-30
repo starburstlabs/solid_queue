@@ -251,6 +251,12 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
     end
   end
 
+  test "concurrency_max_blocked returns nil when job_class cannot be constantized" do
+    job = SolidQueue::Job.new(class_name: "RemovedJobClass", concurrency_key: "missing-class-key")
+    assert_nil job.job_class
+    assert_nil job.concurrency_max_blocked
+  end
+
   test "block jobs in the same concurrency group when concurrency limits are reached" do
     assert_ready do
       active_job = NonOverlappingGroupedJob1.perform_later(@result, name: "A")
