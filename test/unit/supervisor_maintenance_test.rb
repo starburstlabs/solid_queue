@@ -43,9 +43,10 @@ class SupervisorMaintenanceTest < ActiveSupport::TestCase
   test "shutdown preserves pending claims until the stopped parent becomes stale" do
     @supervisor.send(:launch_heartbeat)
     heartbeat = @supervisor.instance_variable_get(:@heartbeat_task)
-    fail_worker_lookup { release_worker }
-
-    @supervisor.send(:shutdown)
+    fail_worker_lookup do
+      release_worker
+      @supervisor.send(:shutdown)
+    end
 
     assert_not heartbeat.running?
     assert SolidQueue::Process.exists?(@parent.id), "Pending cleanup must retain the stopped parent"
@@ -200,9 +201,10 @@ class SupervisorMaintenanceTest < ActiveSupport::TestCase
     use_async_supervisor
     @supervisor.send(:launch_heartbeat)
     heartbeat = @supervisor.instance_variable_get(:@heartbeat_task)
-    fail_worker_lookup { release_worker }
-
-    @supervisor.send(:shutdown)
+    fail_worker_lookup do
+      release_worker
+      @supervisor.send(:shutdown)
+    end
 
     assert_not heartbeat.running?
     assert SolidQueue::Process.exists?(@parent.id)
@@ -212,19 +214,78 @@ class SupervisorMaintenanceTest < ActiveSupport::TestCase
     heartbeat&.shutdown
   end
 
+  test "fork shutdown releases tracked live workers while preserving pending dead-worker claims" do
+    live_worker = register_worker
+    live_claim = claim_job(live_worker)
+    @supervisor.send(:process_instances)[42] = stub(name: live_worker.name)
+
+    fail_worker_lookup do
+      release_worker
+      @supervisor.send(:shutdown)
+    end
+
+    assert_not SolidQueue::ReadyExecution.exists?(job_id: @claim.job_id), "Fork shutdown requeued the dead worker's job"
+    assert SolidQueue::ClaimedExecution.exists?(@claim.id)
+    assert SolidQueue::Process.exists?(@worker.id)
+    assert SolidQueue::Process.exists?(@parent.id)
+
+    assert SolidQueue::ReadyExecution.exists?(job_id: live_claim.job_id)
+    assert_not SolidQueue::ClaimedExecution.exists?(live_claim.id)
+    assert_not SolidQueue::Process.exists?(live_worker.id)
+  end
+
+  test "shutdown retries pending cleanup and deregisters cleanly when recovery succeeds" do
+    live_worker = register_worker
+    live_claim = claim_job(live_worker)
+    @supervisor.send(:process_instances)[42] = stub(name: live_worker.name)
+
+    fail_worker_lookup { release_worker }
+
+    @supervisor.send(:shutdown)
+
+    assert_failed_claim(@claim)
+    assert_not SolidQueue::Process.exists?(@worker.id)
+    assert_not SolidQueue::Process.exists?(@parent.id)
+
+    assert SolidQueue::ReadyExecution.exists?(job_id: live_claim.job_id)
+    assert_not SolidQueue::ClaimedExecution.exists?(live_claim.id)
+    assert_not SolidQueue::Process.exists?(live_worker.id)
+  end
+
   test "async shutdown timeout releases the tracked worker's claim and preserves the dead worker's claim" do
     use_async_supervisor
-    fail_worker_lookup { release_worker }
     live_worker = register_worker
     live_claim = claim_job(live_worker)
     @supervisor.send(:process_instances)[42] = stub(name: live_worker.name, alive?: true, stop: nil)
 
-    SolidQueue.with(shutdown_timeout: 0.01.seconds) { @supervisor.send(:perform_graceful_termination) }
+    fail_worker_lookup do
+      release_worker
+      SolidQueue.with(shutdown_timeout: 0.01.seconds) { @supervisor.send(:perform_graceful_termination) }
+    end
 
     assert_not SolidQueue::ReadyExecution.exists?(job_id: @claim.job_id), "Async shutdown requeued the dead worker's job"
     assert SolidQueue::ClaimedExecution.exists?(@claim.id)
     assert SolidQueue::Process.exists?(@worker.id)
     assert SolidQueue::Process.exists?(@parent.id)
+
+    assert SolidQueue::ReadyExecution.exists?(job_id: live_claim.job_id)
+    assert_not SolidQueue::ClaimedExecution.exists?(live_claim.id)
+    assert_not SolidQueue::Process.exists?(live_worker.id)
+  end
+
+  test "async shutdown timeout retries pending cleanup and deregisters cleanly when recovery succeeds" do
+    use_async_supervisor
+    live_worker = register_worker
+    live_claim = claim_job(live_worker)
+    @supervisor.send(:process_instances)[42] = stub(name: live_worker.name, alive?: true, stop: nil)
+
+    fail_worker_lookup { release_worker }
+
+    SolidQueue.with(shutdown_timeout: 0.01.seconds) { @supervisor.send(:perform_graceful_termination) }
+
+    assert_failed_claim(@claim)
+    assert_not SolidQueue::Process.exists?(@worker.id)
+    assert_not SolidQueue::Process.exists?(@parent.id)
 
     assert SolidQueue::ReadyExecution.exists?(job_id: live_claim.job_id)
     assert_not SolidQueue::ClaimedExecution.exists?(live_claim.id)

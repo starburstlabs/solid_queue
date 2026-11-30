@@ -66,9 +66,27 @@ module SolidQueue
       end
 
       def deregister
-        # Retain the stopped parent so pruning can fail pending claims once its
-        # heartbeat expires. Normal deregistration would release those claims.
-        super if pending_cleanup.empty?
+        retry_pending_cleanup
+
+        if pending_cleanup.empty?
+          super
+        else
+          # Retain the stopped parent so pruning can fail pending claims once its
+          # heartbeat expires. Normal deregistration would release those claims,
+          # so only deregister still-tracked supervisees here.
+          deregister_tracked_supervisees
+        end
+      end
+
+      def deregister_tracked_supervisees
+        tracked_names = process_instances.values.map(&:name) - pending_cleanup.keys
+        return if tracked_names.empty? || process_id.nil?
+
+        wrap_in_app_executor do
+          SolidQueue::Process.where(supervisor_id: process_id, name: tracked_names).find_each(&:deregister)
+        end
+      rescue StandardError => error
+        handle_thread_error(error)
       end
   end
 end
