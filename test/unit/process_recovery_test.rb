@@ -83,8 +83,19 @@ class ProcessRecoveryTest < ActiveSupport::TestCase
     assert failed_execution.present?
     assert_equal "SolidQueue::Processes::ProcessExitError", failed_execution.exception_class
 
-    # Ensure supervisor replaces the worker (even though its own record was missing)
-    wait_for_registered_processes(2, timeout: 5.seconds)
-    assert_operator SolidQueue::Process.where(kind: "Worker").count, :>=, 1
+    # Ensure supervisor deregisters the killed worker and registers a replacement
+    # (even though its own record was missing). Waiting on count == 1 alone can
+    # return early while the killed worker row is still being deregistered after
+    # FailedExecution is committed.
+    wait_while_with_timeout(10.seconds) do
+      next true if SolidQueue::Process.exists?(worker_process.id)
+
+      SolidQueue::Process.where(kind: "Worker").where.not(id: worker_process.id).none?
+    end
+
+    skip_active_record_query_cache do
+      assert_not SolidQueue::Process.exists?(worker_process.id)
+      assert_operator SolidQueue::Process.where(kind: "Worker").where.not(id: worker_process.id).count, :>=, 1
+    end
   end
 end
