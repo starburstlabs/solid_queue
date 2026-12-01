@@ -50,6 +50,21 @@ class DispatcherTest < ActiveSupport::TestCase
     no_batch_maintenance_dispatcher.stop
   end
 
+  test "batch maintenance is skipped with a deprecation warning until the batches schema is migrated" do
+    SolidQueue::Batch.stubs(:migrated?).returns(false)
+    SolidQueue::Batch.expects(:sweep_stalled).never
+
+    maintenance = SolidQueue::Dispatcher::Maintenance.new(600, 10, concurrency: false, batches: true)
+
+    assert_deprecated(/pending database migrations/, SolidQueue.deprecator) do
+      maintenance.send(:sweep_stalled_batches)
+    end
+
+    assert_not_deprecated(SolidQueue.deprecator) do
+      maintenance.send(:sweep_stalled_batches)
+    end
+  end
+
   test "ConcurrencyMaintenance remains constructible with its original signature" do
     maintenance = SolidQueue::Dispatcher::ConcurrencyMaintenance.new(600, 100)
 
@@ -61,15 +76,17 @@ class DispatcherTest < ActiveSupport::TestCase
 
   test "polling queries are logged" do
     log = StringIO.new
+    polling_query = /SELECT .* FROM .solid_queue_scheduled_executions. WHERE/
+
     with_active_record_logger(ActiveSupport::Logger.new(log)) do
       with_polling(silence: false) do
         rewind_io(log)
         @dispatcher.start
-        sleep 0.5.second
+        wait_while_with_timeout(3.seconds) { !log.string.match?(polling_query) }
       end
     end
 
-    assert_match /SELECT .* FROM .solid_queue_scheduled_executions. WHERE/, log.string
+    assert_match polling_query, log.string
   end
 
   test "polling queries can be silenced" do
@@ -131,7 +148,9 @@ class DispatcherTest < ActiveSupport::TestCase
     assert_equal 3, SolidQueue::ScheduledExecution.count
 
     dispatcher.start
-    wait_while_with_timeout(1.second) { SolidQueue::ScheduledExecution.any? }
+    # Give the dispatcher thread enough margin to boot and run its first polls
+    # on a slow runner; the wait returns as soon as everything is dispatched.
+    wait_while_with_timeout(5.seconds) { SolidQueue::ScheduledExecution.any? }
 
     skip_active_record_query_cache do
       assert_equal 0, SolidQueue::ScheduledExecution.count
