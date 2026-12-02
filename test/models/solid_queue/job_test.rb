@@ -199,6 +199,53 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
     end
   end
 
+  test "a job over max_blocked isn't inserted, alone or in a set" do
+    BoundedBlockedJob.perform_later(@result, name: "ready")
+    BoundedBlockedJob.perform_later(@result, name: "blocked")
+
+    single, set = BoundedBlockedJob.new(@result, name: "discarded"), [ BoundedBlockedJob.new(@result), BoundedBlockedJob.new(@result) ]
+    statements = nil
+    assert_job_counts do
+      statements = capturing_statements do
+        single.enqueue
+        ActiveJob.perform_all_later(set)
+      end
+    end
+
+    assert_nil single.provider_job_id
+    assert single.successfully_enqueued? # Active Job sets it for any single enqueue that doesn't raise
+    assert set.none?(&:successfully_enqueued?)
+    # Only the checks for a full key, one for the set
+    assert_equal [ "SELECT" ] * 2, statements.map { |sql| sql[/\A\w+/] } - [ "BEGIN", "COMMIT" ], statements
+  end
+
+  test "jobs enqueued together are blocked up to max_blocked, and the rest are discarded" do
+    set = 4.times.map { BoundedBlockedJob.new(@result) }
+
+    assert_job_counts(ready: 1, blocked: 1) do
+      ActiveJob.perform_all_later(set)
+    end
+    assert_equal [ true, true, false, false ], set.map { |job| job.successfully_enqueued? || false }
+  end
+
+  test "a job over max_blocked discarded before its insert is counted into its batch, which mustn't have finished" do
+    BoundedBlockedJob.perform_later(@result, name: "ready")
+    BoundedBlockedJob.perform_later(@result, name: "blocked")
+
+    batch = nil
+    assert_job_counts do
+      batch = SolidQueue::Batch.enqueue do
+        BoundedBlockedJob.perform_later(@result, name: "discarded")
+        ActiveJob.perform_all_later([ BoundedBlockedJob.new(@result) ])
+      end
+    end
+    assert_equal 2, batch.reload.total_jobs
+
+    SolidQueue::Batch.where(id: batch.id).update_all(finished_at: Time.current)
+    assert_raises(SolidQueue::Batch::AlreadyFinished) { BoundedBlockedJob.new(@result).tap { |job| job.batch_id = batch.id }.enqueue }
+    assert_raises(SolidQueue::Batch::AlreadyFinished) { ActiveJob.perform_all_later([ BoundedBlockedJob.new(@result).tap { |job| job.batch_id = batch.id } ]) }
+  end
+
   test "max_blocked cap reopens after the blocked job is released" do
     ready_active_job = BoundedBlockedJob.perform_later(@result, name: "ready")
     BoundedBlockedJob.perform_later(@result, name: "blocked-1")
@@ -504,6 +551,13 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
   end
 
   private
+    def capturing_statements(&block)
+      statements = []
+      callback = ->(*, payload) { statements << payload[:sql] unless payload[:name] == "SCHEMA" || payload[:sql] !~ /solid_queue|\A(BEGIN|COMMIT|ROLLBACK)/ }
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record", &block)
+      statements
+    end
+
     def assert_ready(&block)
       assert_job_counts(ready: 1, &block)
       assert SolidQueue::Job.last.ready?

@@ -42,6 +42,11 @@ module SolidQueue
         blocked_execution.present?
       end
 
+      # Whether enqueuing it now would discard it, for being over max_blocked
+      def discardable_on_enqueue?
+        due? && blocked_queue_full?
+      end
+
       private
         def concurrency_on_conflict
           job_class.concurrency_on_conflict.to_s.inquiry
