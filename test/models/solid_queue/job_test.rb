@@ -244,6 +244,8 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
     SolidQueue::Batch.where(id: batch.id).update_all(finished_at: Time.current)
     assert_raises(SolidQueue::Batch::AlreadyFinished) { BoundedBlockedJob.new(@result).tap { |job| job.batch_id = batch.id }.enqueue }
     assert_raises(SolidQueue::Batch::AlreadyFinished) { ActiveJob.perform_all_later([ BoundedBlockedJob.new(@result).tap { |job| job.batch_id = batch.id } ]) }
+  ensure
+    SolidQueue::Batch.destroy_all
   end
 
   test "max_blocked cap reopens after the blocked job is released" do
