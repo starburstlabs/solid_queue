@@ -71,6 +71,11 @@ module SolidQueue
         @job_class ||= class_name.safe_constantize
       end
 
+      # Whether enqueuing it now would discard it, for being over max_blocked
+      def discardable_on_enqueue?
+        due? && blocked_queue_full?
+      end
+
       private
         def release_concurrency_lock
           holds_concurrency_slot? && Semaphore.signal(self)
