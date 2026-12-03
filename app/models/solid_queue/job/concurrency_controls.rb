@@ -103,6 +103,54 @@ module SolidQueue
           arguments[CONCURRENCY_LOCK_KEY]
         end
 
+        # Whether this job would be discarded because its key has no free slot
+        # and already has max_blocked jobs waiting. Checked before taking the
+        # semaphore's lock, so enqueues on a busy key don't wait their turn for
+        # the lock only to be discarded.
+        #
+        # The discarded job counts on the last blocked one to run in its place,
+        # once the transaction enqueuing it commits. So it takes a shared lock on
+        # that blocked job, which other discarded jobs can hold at the same time
+        # and which keeps the blocked job from being released until they commit.
+        def blocked_queue_full?
+          return false unless discards_before_locking? && concurrency_max_blocked.present? && !concurrency_on_conflict.discard?
+
+          no_slot = Semaphore.where(key: concurrency_key, value: ..0)
+          if concurrency_max_blocked.positive?
+            last_blocked = BlockedExecution.where(concurrency_key: concurrency_key).ordered.offset(concurrency_max_blocked - 1).limit(1)
+            BlockedExecution.where(id: last_blocked.select(:id)).where(no_slot.arel.exists)
+              .lock("FOR SHARE SKIP LOCKED").pick(:id).present?.tap { |full| release_blocked_job_when_unlocked if full }
+          else
+            no_slot.exists?
+          end
+        end
+
+        # PostgreSQL only: the shared lock would also lock gaps in MySQL, and SQLite has no row locks
+        def discards_before_locking?
+          concurrency_limited? && SolidQueue.use_skip_locked && self.class.respond_to?(:current_transaction) &&
+            self.class.connection.adapter_name == "PostgreSQL"
+        end
+
+        # A job that finishes while the blocked job is locked can't release it,
+        # so it's released here if a slot is free by then
+        def release_blocked_job_when_unlocked
+          key = concurrency_key
+          # Locks the semaphore before the blocked job, so it isn't holding the blocked job while it waits its turn
+          release = -> do
+            unless Semaphore.where(key: key, value: ..0).exists?
+              transaction do
+                semaphore = Semaphore.lock.find_by(key: key)
+                BlockedExecution.release_one(key) if semaphore.nil? || semaphore.value > 0
+              end
+            end
+          end
+
+          self.class.current_transaction.then do |transaction|
+            transaction.after_commit(&release)
+            transaction.after_rollback(&release)
+          end
+        end
+
         def handle_concurrency_conflict
           if concurrency_on_conflict.discard?
             destroy
