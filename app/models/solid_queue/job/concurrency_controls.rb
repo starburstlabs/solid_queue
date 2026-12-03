@@ -135,7 +135,15 @@ module SolidQueue
         # so it's released here if a slot is free by then
         def release_blocked_job_when_unlocked
           key = concurrency_key
-          release = -> { BlockedExecution.release_one(key) unless Semaphore.where(key: key, value: ..0).exists? }
+          # Locks the semaphore before the blocked job, so it isn't holding the blocked job while it waits its turn
+          release = -> do
+            unless Semaphore.where(key: key, value: ..0).exists?
+              transaction do
+                semaphore = Semaphore.lock.find_by(key: key)
+                BlockedExecution.release_one(key) if semaphore.nil? || semaphore.value > 0
+              end
+            end
+          end
 
           self.class.current_transaction.then do |transaction|
             transaction.after_commit(&release)
