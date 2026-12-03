@@ -234,6 +234,30 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
     end
   end
 
+  test "the blocked job a discarded set counts on is released after the transaction enqueuing the set ends" do
+    skip_unless_discarding_before_locking
+
+    %i[ commit rollback ].each do |outcome|
+      running = SolidQueue::Job.find(BoundedBlockedJob.perform_later(@result, name: "ready").provider_job_id)
+      blocked = SolidQueue::Job.find(BoundedBlockedJob.perform_later(@result, name: "blocked").provider_job_id)
+      finish = in_open_transaction do
+        SolidQueue::Job.enqueue_all(3.times.map { |i| BoundedBlockedJob.new(@result, name: "discarded #{i}") })
+      end
+      assert_equal 2, SolidQueue::Job.count, outcome
+
+      # The running job finishes. The blocked one waits for the open transaction
+      running.unblock_next_blocked_job
+      assert blocked.reload.blocked?, outcome
+
+      finish.call(outcome)
+      assert blocked.reload.ready?, outcome
+    ensure
+      finish&.call(outcome)
+      SolidQueue::Job.destroy_all
+      SolidQueue::Semaphore.delete_all
+    end
+  end
+
   test "the blocked job stays blocked after a discarding transaction commits if the slot is still taken" do
     skip_unless_discarding_before_locking
 
