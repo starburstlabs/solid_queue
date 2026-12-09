@@ -4,7 +4,5 @@ git_source(:github) { |repo| "https://github.com/#{repo}.git" }
 # Specify your gem's dependencies in solid_queue.gemspec.
 gemspec
 
-# Security floor (Dependabot advisories on this fork):
-# Rails 7.2.3.1 patches activesupport (DoS/ReDoS/XSS) and actionview (XSS).
-# No backport exists in the 7.1.x line.
-gem "railties", "~> 7.2.3", ">= 7.2.3.1"
+# Use a Rails version with fixes for CVE-2026-126080 and CVE-2026-126081.
+gem "railties", "~> 8.1.0", ">= 8.1.4.1"
